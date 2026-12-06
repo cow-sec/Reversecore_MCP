@@ -428,3 +428,23 @@ class TestRadare2InternalFilter:
         for cmd in test_cases:
             validated = validate_r2_command(cmd)
             assert validated == cmd.strip()
+
+
+class TestSymbolAndXrefCommands:
+    """Read-only symbol, relocation, library and cross-reference commands."""
+
+    @pytest.mark.parametrize(
+        "cmd",
+        ["is", "isj", "ir", "irj", "il", "ilj", "is~main", "irj~ptr",
+         "axt", "axtj", "axt @ sym.CheckImageSign", "axt 0x23848", "axfj @ 0x23848", "axf"],
+    )
+    def test_allowed(self, cmd):
+        assert validate_r2_command(cmd) == cmd
+
+    @pytest.mark.parametrize(
+        "cmd",
+        ["axt @ main; !id", "ir | cat", "is `id`", "axt $(id)", "il && w x", "irx", "axq"],
+    )
+    def test_still_refused(self, cmd):
+        with pytest.raises(ValidationError):
+            validate_r2_command(cmd)

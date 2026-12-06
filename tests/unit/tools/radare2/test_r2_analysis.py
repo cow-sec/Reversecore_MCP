@@ -137,6 +137,27 @@ class TestRunRadare2:
         assert result.truncation is not None and result.truncation.saved_artifact == "outputs/cmd_1.log"
         assert result.truncation.continuation.offset == 300
 
+    @pytest.mark.asyncio
+    async def test_empty_output_carries_a_warning(self, tmp_path):
+        """radare2 refusing a size prints nothing; the caller is told instead of seeing a bare success."""
+        from reversecore_mcp.tools.radare2.r2_analysis import run_radare2
+
+        test_file = tmp_path / "test.bin"
+        test_file.write_bytes(b"\x00" * 100)
+        with patch(
+            "reversecore_mcp.tools.radare2.r2_analysis.validate_file_path",
+            return_value=test_file,
+        ):
+            with patch(
+                "reversecore_mcp.tools.radare2.r2_analysis._execute_r2_command",
+                new_callable=AsyncMock,
+            ) as mock_exec:
+                mock_exec.return_value = ("", 0)
+                result = await run_radare2(str(test_file), "px 100000000")
+
+        assert result.status == "success"
+        assert result.warnings and "printed nothing" in result.warnings[0]
+
 
 class TestTraceExecutionPath:
     """Tests for trace_execution_path."""

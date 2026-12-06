@@ -220,6 +220,38 @@ R2_COMMAND_SPECS: list[CommandSpec] = [
         regex=re.compile(r"^iE[j]?(\s*~.+)?$"),
         description="Exports",
     ),
+    # Symbols, relocations, libraries (read-only header info)
+    CommandSpec(
+        name="is",
+        type="read",
+        regex=re.compile(r"^is[j]?(\s*~.+)?$"),
+        description="Symbols",
+    ),
+    CommandSpec(
+        name="ir",
+        type="read",
+        regex=re.compile(r"^ir[j]?(\s*~.+)?$"),
+        description="Relocations (names the globals an imported pointer refers to)",
+    ),
+    CommandSpec(
+        name="il",
+        type="read",
+        regex=re.compile(r"^il[j]?(\s*~.+)?$"),
+        description="Linked libraries",
+    ),
+    # Cross-references (read-only; results depend on the analysis level)
+    CommandSpec(
+        name="axt",
+        type="read",
+        regex=re.compile(rf"^axt[j]?(\s+@?\s*{_ADDR})?(\s*~.+)?$"),
+        description="References to an address (who calls / uses it)",
+    ),
+    CommandSpec(
+        name="axf",
+        type="read",
+        regex=re.compile(rf"^axf[j]?(\s+@?\s*{_ADDR})?(\s*~.+)?$"),
+        description="References from an address",
+    ),
     # Hexdump commands
     CommandSpec(
         name="px",

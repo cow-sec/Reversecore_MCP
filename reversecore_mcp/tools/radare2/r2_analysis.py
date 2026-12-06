@@ -102,7 +102,7 @@ async def run_radare2(
 
     # Function listing commands (afl, aflj) benefit from deeper analysis
     # but only if file is small enough
-    function_commands = ["afl", "aflj", "afll", "afllj", "pdf", "pdr"]
+    function_commands = ["afl", "aflj", "afll", "afllj", "pdf", "pdr", "axt", "axf"]
     if any(cmd in validated_command for cmd in function_commands):
         try:
             file_size_mb = os.path.getsize(validated_path) / (1024 * 1024)
@@ -149,12 +149,22 @@ async def run_radare2(
         )
         result_obj = await _registry.run_r2_post_hooks(result_obj)
 
+        # radare2 reports a refused block size or address on stderr and prints nothing, which
+        # otherwise reaches the caller as an empty success.
+        warnings = []
+        if not str(output).strip():
+            warnings.append(
+                f"radare2 printed nothing for '{validated_command}'. A size or address it refused "
+                "(for example a block size over its limit) produces no output; check the arguments."
+            )
+
         # Merge extension metadata into the success response
         return success(
             result_obj.parsed if result_obj.parsed is not None else output,
             bytes_read=bytes_read,
             analysis_level=analysis_level,
             truncation=truncation,
+            warnings=warnings or None,
             **result_obj.metadata,
         )
     except Exception as e:
