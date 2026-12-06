@@ -351,7 +351,12 @@ async def scan_workspace(
 
     Args:
         file_patterns: List of glob patterns to include (e.g., ["*.exe", "*.dll"]).
-                      Default is ["*"] (all files).
+                      Default is ["*"] (files at the top of the workspace). A pattern
+                      without a "/" (other than "*") matches at any depth, so
+                      ["libfoo.so"] or ["*.dll"] find files in subfolders too; use a
+                      path such as "firmware/*.bin" to stay in one folder. Results are
+                      keyed by workspace-relative path, so files that share a name in
+                      different folders are all reported.
         timeout: Global timeout for the batch operation in seconds.
         ctx: FastMCP Context for progress reporting (auto-injected)
 
@@ -372,12 +377,23 @@ async def scan_workspace(
     # 1. Collect files
     # OPTIMIZATION: Use set to avoid duplicates during collection instead of after
     files_to_scan_set = set()
+    workspace_resolved = workspace.resolve()
     for pattern in file_patterns:
-        for f in workspace.glob(pattern):
-            if f.is_file():
+        # A bare name or extension pattern ("libfoo.so", "*.dll") matches at any depth, the way
+        # people expect; "*" alone keeps the top-level default, and a pattern with a "/" is
+        # matched from the workspace root as written.
+        matches = (
+            workspace.rglob(pattern) if "/" not in pattern and pattern != "*" else workspace.glob(pattern)
+        )
+        for f in matches:
+            try:
+                inside = f.resolve().is_relative_to(workspace_resolved)
+            except OSError:
+                inside = False
+            if inside and f.is_file():
                 files_to_scan_set.add(f)
 
-    files_to_scan = list(files_to_scan_set)
+    files_to_scan = sorted(files_to_scan_set)
 
     if not files_to_scan:
         return success({"files": [], "summary": "No files found matching patterns"}, file_count=0)
@@ -392,7 +408,11 @@ async def scan_workspace(
         nonlocal completed_count
         path_str = str(file_path)
         file_name = file_path.name
-        file_result = {"name": file_name, "path": path_str}
+        try:
+            rel_name = file_path.relative_to(workspace).as_posix()
+        except ValueError:
+            rel_name = path_str
+        file_result = {"name": file_name, "path": path_str, "relative_path": rel_name}
 
         # Task 1: run_file (async)
         # We call the tool function directly. Since it's async, we await it.
@@ -443,7 +463,9 @@ async def scan_workspace(
         if ctx:
             await ctx.report_progress(completed_count, total_files)
 
-        return file_name, file_result
+        # Keyed by workspace-relative path: two builds' copies of the same library
+        # (a/libx.so, b/libx.so) used to overwrite each other under the shared base name.
+        return rel_name, file_result
 
     # 3. Run scans in parallel
     # Limit concurrency to avoid overwhelming the system

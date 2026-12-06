@@ -244,6 +244,65 @@ class TestScanWorkspace:
 
         assert result.status in ("success", "error")
 
+    @staticmethod
+    async def _scan(workspace, patterns):
+        from reversecore_mcp.tools.common.file_operations import scan_workspace
+
+        with patch("reversecore_mcp.tools.common.file_operations.get_config") as mock_get_config:
+            mock_config = MagicMock()
+            mock_config.workspace = workspace
+            mock_get_config.return_value = mock_config
+            with patch(
+                "reversecore_mcp.tools.common.file_operations.run_file",
+                new_callable=AsyncMock,
+            ) as mock_run_file:
+                mock_run_file.return_value.status = "success"
+                mock_run_file.return_value.data = "data"
+                return await scan_workspace(file_patterns=patterns)
+
+    @pytest.mark.asyncio
+    async def test_same_name_in_two_folders_is_reported_twice(self, tmp_path):
+        """Files sharing a base name are keyed by relative path, not overwritten."""
+        workspace = tmp_path / "workspace"
+        for build in ("12.61.39", "12.61.43"):
+            (workspace / "fw" / build).mkdir(parents=True)
+            (workspace / "fw" / build / "libx.txt").write_text(build)
+
+        result = await self._scan(workspace, ["**/libx.txt"])
+
+        assert result.metadata["file_count"] == 2
+        assert sorted(result.data["files"]) == ["fw/12.61.39/libx.txt", "fw/12.61.43/libx.txt"]
+
+    @pytest.mark.asyncio
+    async def test_bare_name_matches_in_subfolders(self, tmp_path):
+        workspace = tmp_path / "workspace"
+        (workspace / "a" / "b").mkdir(parents=True)
+        (workspace / "a" / "b" / "libx.txt").write_text("x")
+        (workspace / "top.txt").write_text("t")
+
+        bare = await self._scan(workspace, ["libx.txt"])
+        assert list(bare.data["files"]) == ["a/b/libx.txt"]
+        star = await self._scan(workspace, None)            # default "*": top level only
+        assert list(star.data["files"]) == ["top.txt"]
+        rooted = await self._scan(workspace, ["a/*.txt"])   # a "/" pattern is taken as written
+        assert rooted.data.get("files", []) == []
+
+    @pytest.mark.asyncio
+    async def test_links_out_of_the_workspace_are_skipped(self, tmp_path):
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "secret.txt").write_text("s")
+        workspace = tmp_path / "workspace"
+        workspace.mkdir()
+        (workspace / "inside.txt").write_text("i")
+        try:
+            (workspace / "link.txt").symlink_to(outside / "secret.txt")
+        except OSError:
+            pytest.skip("symlinks not available")
+
+        result = await self._scan(workspace, ["*.txt"])
+        assert list(result.data["files"]) == ["inside.txt"]
+
 
 class TestCreateDirectory:
     """Tests for create_directory function."""
