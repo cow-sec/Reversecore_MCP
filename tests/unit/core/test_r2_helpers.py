@@ -134,3 +134,16 @@ class TestGetR2PoolHelper:
 
         assert pool_from_helper is r2_pool
         assert pool_from_container is r2_pool
+
+
+def test_no_analysis_still_loads_binary_info(tmp_path):
+    """The internal "-n" level skips the analysis pass only; r2's own -n would hide all headers,
+    so i/iI/il/is/iz returned nothing."""
+    from reversecore_mcp.core.r2_helpers import build_r2_cmd
+
+    f = tmp_path / "x.bin"
+    f.write_bytes(b"\x7fELF" + b"\x00" * 60)
+    cmd = build_r2_cmd(str(f), ["iI"], analysis_level="-n")
+    assert "-n" not in cmd
+    script = cmd[cmd.index("-c") + 1]
+    assert script.endswith("iI") and "aa" not in script.split(";")

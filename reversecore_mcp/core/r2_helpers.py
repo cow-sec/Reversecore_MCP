@@ -223,9 +223,11 @@ def build_r2_cmd(file_path: str, r2_commands: list[str], analysis_level: str = "
     # Apply adaptive analysis based on file size
     effective_level = get_adaptive_analysis_level(file_path, analysis_level)
 
-    # If no analysis requested/determined
+    # "-n" here means "no analysis pass". It must not become r2's own -n flag, which tells r2 not to
+    # load the binary's headers at all: every info command (i, iI, il, is, iz, iS, ie) then printed
+    # nothing, and run_radare2 sends exactly those commands down this path.
     if effective_level == "-n":
-        return base_cmd + ["-n"] + ["-c", ";".join(r2_commands), str(file_path)]
+        return base_cmd + ["-c", ";".join(["e scr.color=0"] + r2_commands), str(file_path)]
 
     # Run with analysis
     # We use 'e scr.color=0' to ensure no color codes in output
