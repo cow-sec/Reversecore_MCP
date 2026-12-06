@@ -68,6 +68,33 @@ class TestExecuteSubprocessAsync:
         assert bytes_read > 100
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("limit", [100, 300, 9000, 20000])
+    async def test_truncated_output_keeps_the_first_bytes(self, limit, tmp_path, monkeypatch):
+        """A truncated result returns the first max_output_size bytes, then the notice.
+
+        Regression: only whole 8 KB chunks were kept, so any limit below the first chunk returned
+        the notice alone with none of the output, and truncation_meta pointed past nothing.
+        """
+        from reversecore_mcp.core import execution
+
+        monkeypatch.setattr(execution, "get_or_create_output_dir", lambda: tmp_path)
+        script = "import sys; sys.stdout.write(''.join(chr(97 + i % 26) for i in range(50000)))"
+        expected = "".join(chr(97 + i % 26) for i in range(50000))
+        with patch.object(ResourceManager, "track_pid"):
+            res = await execution.execute_subprocess_async(
+                [sys.executable, "-c", script], max_output_size=limit, timeout=10
+            )
+        output, bytes_read = res
+        body, _, notice = output.partition("\n\n[WARNING: Output truncated")
+        assert bytes_read == 50000
+        assert body == expected[:limit]
+        assert notice
+        meta = res.truncation_meta
+        assert meta is not None and meta["truncated"] is True
+        assert meta["returned_bytes"] == limit
+        assert meta["continuation"]["offset"] == limit
+
+    @pytest.mark.asyncio
     async def test_nonzero_exit_code(self):
         """Raise CalledProcessError on nonzero exit code."""
         from reversecore_mcp.core.execution import execute_subprocess_async

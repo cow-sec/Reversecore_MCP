@@ -104,6 +104,38 @@ class TestRunRadare2:
                 result = await run_radare2(str(test_file), "afl")
 
         assert result.status == "success"
+        assert result.truncation is None
+
+    @pytest.mark.asyncio
+    async def test_truncation_is_reported(self, tmp_path):
+        """A cut-off result fills `truncation` so a client can fetch the rest."""
+        from reversecore_mcp.core.execution import SubprocessExecutionResult
+        from reversecore_mcp.tools.radare2.r2_analysis import run_radare2
+
+        test_file = tmp_path / "test.bin"
+        test_file.write_bytes(b"\x00" * 100)
+        meta = {
+            "truncated": True,
+            "returned_bytes": 300,
+            "total_captured_bytes": 5000,
+            "saved_artifact": "outputs/cmd_1.log",
+            "continuation": {"offset": 300, "length": 300},
+        }
+        with patch(
+            "reversecore_mcp.tools.radare2.r2_analysis.validate_file_path",
+            return_value=test_file,
+        ):
+            with patch(
+                "reversecore_mcp.tools.radare2.r2_analysis._execute_r2_command",
+                new_callable=AsyncMock,
+            ) as mock_exec:
+                mock_exec.return_value = SubprocessExecutionResult("x" * 300 + "\n\n[WARNING]", 5000, meta)
+                result = await run_radare2(str(test_file), "px 256", max_output_size=300)
+
+        assert result.status == "success"
+        assert result.data.startswith("x" * 300)
+        assert result.truncation is not None and result.truncation.saved_artifact == "outputs/cmd_1.log"
+        assert result.truncation.continuation.offset == 300
 
 
 class TestTraceExecutionPath:

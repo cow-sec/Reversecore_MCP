@@ -131,13 +131,15 @@ async def run_radare2(
 
         r2_cmds = [cleaned_command] if cleaned_command else []
 
-        output, bytes_read = await _execute_r2_command(
+        exec_result = await _execute_r2_command(
             validated_path,
             r2_cmds,
             analysis_level=analysis_level,
             max_output_size=max_output_size,
             base_timeout=timeout,
         )
+        output, bytes_read = exec_result
+        truncation = getattr(exec_result, "truncation_meta", None)
 
         # ── Extension post-hooks (may enrich result with metadata) ───────────
         result_obj = R2CommandResult(
@@ -152,6 +154,7 @@ async def run_radare2(
             result_obj.parsed if result_obj.parsed is not None else output,
             bytes_read=bytes_read,
             analysis_level=analysis_level,
+            truncation=truncation,
             **result_obj.metadata,
         )
     except Exception as e:

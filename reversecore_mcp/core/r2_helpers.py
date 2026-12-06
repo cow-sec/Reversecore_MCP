@@ -300,13 +300,13 @@ async def execute_r2_command(
     effective_timeout = calculate_dynamic_timeout(file_path_str, base_timeout)
     cmd = build_r2_cmd(file_path_str, r2_commands, effective_level)
 
-    output, bytes_read = await execute_subprocess_async(
+    # Return the execution result itself: it unpacks as (output, bytes_read) like before and
+    # also carries .truncation_meta, so callers can report a cut-off result to the client.
+    return await execute_subprocess_async(
         cmd,
         max_output_size=max_output_size,
         timeout=effective_timeout,
     )
-
-    return output, bytes_read
 
 
 def extract_first_json(text: str) -> str | None:

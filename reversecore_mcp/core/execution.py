@@ -421,13 +421,15 @@ async def execute_subprocess_async(
                     if bytes_read <= max_capture_limit:
                         all_captured_bytes.append(chunk)
 
-                    # Only append if we haven't exceeded the limit
+                    # Keep the part of this chunk that still fits under the limit. Appending only
+                    # whole chunks returned nothing at all when the first 8 KB chunk already
+                    # crossed a small limit (output of only the truncation notice).
                     if capture_stderr:
                         remaining = max_output_size - bytes_read + chunk_bytes - stderr_bytes_read
-                        if remaining > 0:
-                            output_chunks.append(chunk[:remaining].decode(encoding, errors=errors))
-                    elif bytes_read <= max_output_size:
-                        output_chunks.append(chunk.decode(encoding, errors=errors))
+                    else:
+                        remaining = max_output_size - (bytes_read - chunk_bytes)
+                    if remaining > 0:
+                        output_chunks.append(chunk[:remaining].decode(encoding, errors=errors))
 
             async def read_stderr():
                 """Read stderr in chunks until EOF or size limit to prevent pipe buffer deadlock."""
@@ -447,13 +449,13 @@ async def execute_subprocess_async(
                     if capture_stderr and (bytes_read + stderr_bytes_read <= max_capture_limit):
                         all_captured_bytes.append(chunk)
 
-                    # Only append if we haven't exceeded the limit
+                    # Keep the part of this chunk that still fits under the limit
                     if capture_stderr:
                         remaining = max_output_size - bytes_read - stderr_bytes_read + chunk_bytes
-                        if remaining > 0:
-                            stderr_chunks.append(chunk[:remaining].decode(encoding, errors=errors))
-                    elif stderr_bytes_read <= max_output_size:
-                        stderr_chunks.append(chunk.decode(encoding, errors=errors))
+                    else:
+                        remaining = max_output_size - (stderr_bytes_read - chunk_bytes)
+                    if remaining > 0:
+                        stderr_chunks.append(chunk[:remaining].decode(encoding, errors=errors))
 
             # Wait for both streams and process to complete with timeout
             terminate_process_tree = False
