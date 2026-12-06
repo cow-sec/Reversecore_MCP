@@ -1,6 +1,6 @@
 """Tests for reversecore_mcp.tools.analysis.static_analysis."""
 
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -310,3 +310,94 @@ class TestExtractRttiInfoError:
                 result = await extract_rtti_info(str(test_file))
 
         assert result.status == "error"
+
+
+class TestBinwalkFindsFileSystems:
+    """run_binwalk must run binwalk's signature scan; extraction must say when a file system was not unpacked."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("opcodes, expect_a", [(False, False), (True, True)])
+    async def test_signature_scan_by_default(self, tmp_path, opcodes, expect_a):
+        from reversecore_mcp.tools.analysis.static_analysis import run_binwalk
+
+        test_file = tmp_path / "fw.bin"
+        test_file.write_bytes(b"\x00" * 100)
+        with patch(
+            "reversecore_mcp.tools.analysis.static_analysis.validate_file_path",
+            return_value=test_file,
+        ), patch(
+            "reversecore_mcp.tools.analysis.static_analysis.execute_subprocess_async",
+            new_callable=AsyncMock,
+        ) as mock_exec:
+            mock_exec.return_value = ("0  0x0  Squashfs filesystem\n", 30)
+            result = await run_binwalk(str(test_file), opcodes=opcodes)
+
+        cmd = mock_exec.call_args.args[0]
+        assert ("-A" in cmd) is expect_a
+        assert cmd[0] == "binwalk" and cmd[-1] == str(test_file)
+        assert result.status == "success"
+
+    @staticmethod
+    async def _extract(tmp_path, make_tree, binwalk_out):
+        from reversecore_mcp.tools.analysis.static_analysis import run_binwalk_extract
+
+        workspace = tmp_path / "ws"
+        workspace.mkdir()
+        test_file = workspace / "rootfs.sqfs"
+        test_file.write_bytes(b"hsqs" + b"\x00" * 100)
+        out_dir = workspace / "out"
+
+        async def fake_exec(cmd, **kwargs):
+            if cmd[0] == "binwalk":
+                make_tree(out_dir)
+                return (binwalk_out, len(binwalk_out))
+            return ("data", 4)
+
+        config = MagicMock()
+        config.workspace = workspace
+        config.binwalk_max_extracted_bytes = 10**9
+        config.binwalk_max_extracted_files = 10**6
+        with patch(
+            "reversecore_mcp.tools.analysis.static_analysis.validate_file_path",
+            return_value=test_file,
+        ), patch(
+            "reversecore_mcp.tools.analysis.static_analysis.get_config", return_value=config
+        ), patch(
+            "reversecore_mcp.tools.analysis.static_analysis.execute_subprocess_async",
+            side_effect=fake_exec,
+        ):
+            return await run_binwalk_extract(str(test_file), output_dir=str(out_dir))
+
+    SIG = (
+        "DECIMAL       HEXADECIMAL     DESCRIPTION\n"
+        "-----------------------------------------\n"
+        "0             0x0             Squashfs filesystem, little endian, version 4.0, compression:xz\n"
+    )
+
+    @pytest.mark.asyncio
+    async def test_carved_but_not_unpacked_is_flagged(self, tmp_path):
+        def tree(out):
+            d = out / "_rootfs.sqfs.extracted"
+            d.mkdir(parents=True)
+            (d / "0.squashfs").write_bytes(b"hsqs" + b"\x00" * 50)
+
+        result = await self._extract(tmp_path, tree, self.SIG)
+        assert result.status == "success"
+        assert result.warnings and "did not unpack it" in result.warnings[0]
+
+    @pytest.mark.asyncio
+    async def test_unpacked_tree_is_counted_in_full(self, tmp_path):
+        from reversecore_mcp.tools.analysis.static_analysis import MAX_EXTRACTED_FILES
+
+        def tree(out):
+            root = out / "_rootfs.sqfs.extracted" / "squashfs-root" / "usr" / "bin"
+            root.mkdir(parents=True)
+            for i in range(MAX_EXTRACTED_FILES + 50):
+                (root / f"f{i}").write_bytes(b"x" * (i % 7 + 1))
+
+        result = await self._extract(tmp_path, tree, self.SIG)
+        assert result.status == "success"
+        assert not result.warnings
+        assert result.data["total_files"] == MAX_EXTRACTED_FILES + 50
+        assert len(result.data["extracted_files"]) == MAX_EXTRACTED_FILES
+        assert result.data["truncated"] is True

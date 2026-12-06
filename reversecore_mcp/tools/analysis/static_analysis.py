@@ -190,17 +190,31 @@ async def run_binwalk(
     depth: int = 8,
     max_output_size: int = 10_000_000,
     timeout: int = DEFAULT_TIMEOUT,
+    opcodes: bool = False,
 ) -> ToolResult:
-    """Analyze binaries for embedded content using binwalk."""
+    """Analyze binaries for embedded content using binwalk.
+
+    Lists the file systems, archives, compressed streams, kernels and headers found, with their offsets
+    (binwalk's signature scan). opcodes=True scans for CPU instruction prologues instead (binwalk -A), which
+    helps identify the architecture of raw code but reports no embedded content.
+    """
 
     validated_path = validate_file_path(file_path)
-    cmd = ["binwalk", "-A", "-d", str(depth), str(validated_path)]
-    output, bytes_read = await execute_subprocess_async(
+    # binwalk -A replaces the signature scan with an opcode scan: it reported only "ARM instructions,
+    # function prologue" lines and never a file system, so it could not find what this tool is for.
+    cmd = ["binwalk", "-A", str(validated_path)] if opcodes else ["binwalk", str(validated_path)]
+    exec_result = await execute_subprocess_async(
         cmd,
         max_output_size=max_output_size,
         timeout=timeout,
     )
-    return success(output, bytes_read=bytes_read)
+    output, bytes_read = exec_result
+    return success(
+        output,
+        bytes_read=bytes_read,
+        scan="opcodes" if opcodes else "signatures",
+        truncation=getattr(exec_result, "truncation_meta", None),
+    )
 
 
 @log_execution(tool_name="run_binwalk_extract")
@@ -355,55 +369,50 @@ async def run_binwalk_extract(
                 with suppress(asyncio.CancelledError):
                     await extraction_task
 
-        # Gather extraction results
-        extracted_files: list[dict[str, Any]] = []
+        # Gather extraction results. Stat everything (cheap), but run `file` only on the entries that are
+        # reported: one subprocess per file over a 7,000-file root file system took minutes.
+        all_files: list[tuple[int, Path]] = []
         total_size = 0
         max_depth_found = 0
+        unpacked_dirs: set[str] = set()
 
-        # Walk the extraction directory to catalog results
         extraction_path = Path(extraction_dir)
         if extraction_path.exists():
-            for root, _dirs, files in os.walk(extraction_path):
-                # Calculate depth from extraction root
+            for root, dirs, files in os.walk(extraction_path):
                 rel_path = Path(root).relative_to(extraction_path)
-                current_depth = len(rel_path.parts)
-                max_depth_found = max(max_depth_found, current_depth)
-
+                max_depth_found = max(max_depth_found, len(rel_path.parts))
+                unpacked_dirs.update(d.lower() for d in dirs)
                 for filename in files:
                     file_full_path = Path(root) / filename
                     try:
                         if file_full_path.is_symlink():
                             continue
                         file_size = file_full_path.stat(follow_symlinks=False).st_size
-                        total_size += file_size
-
-                        # Try to determine file type
-                        file_type = "unknown"
-                        try:
-                            # Use 'file' command for type detection
-                            type_cmd = ["file", "-b", str(file_full_path)]
-                            type_output, _ = await execute_subprocess_async(
-                                type_cmd, timeout=5, max_output_size=1024
-                            )
-                            file_type = type_output.strip()[:100]  # Limit type string length
-                        except (OSError, TimeoutError):
-                            # file command failed or timed out, use default "unknown"
-                            file_type = "unknown"
-
-                        extracted_files.append(
-                            {
-                                "path": str(file_full_path.relative_to(extraction_path)),
-                                "type": file_type,
-                                "size": file_size,
-                            }
-                        )
                     except (OSError, ValueError):
                         continue
+                    total_size += file_size
+                    all_files.append((file_size, file_full_path))
 
-        # Sort by size (largest first) and limit entries
-        extracted_files.sort(key=lambda x: int(x["size"]), reverse=True)
-        truncated = len(extracted_files) > MAX_EXTRACTED_FILES
-        extracted_files = extracted_files[:MAX_EXTRACTED_FILES]
+        all_files.sort(key=lambda x: x[0], reverse=True)
+        total_files = len(all_files)
+        truncated = total_files > MAX_EXTRACTED_FILES
+        extracted_files: list[dict[str, Any]] = []
+        for file_size, file_full_path in all_files[:MAX_EXTRACTED_FILES]:
+            file_type = "unknown"
+            try:
+                type_output, _ = await execute_subprocess_async(
+                    ["file", "-b", str(file_full_path)], timeout=5, max_output_size=1024
+                )
+                file_type = type_output.strip()[:100]
+            except (OSError, TimeoutError):
+                file_type = "unknown"
+            extracted_files.append(
+                {
+                    "path": str(file_full_path.relative_to(extraction_path)),
+                    "type": file_type,
+                    "size": file_size,
+                }
+            )
 
         # Parse binwalk output for additional info
         signatures_found = []
@@ -422,12 +431,29 @@ async def run_binwalk_extract(
                     except (ValueError, IndexError):
                         continue
 
+        # binwalk carves a file system and then needs an external tool (unsquashfs, sasquatch, jefferson,
+        # ubireader, cramfsck) to unpack it. When that tool is missing or fails, the only result is the carved
+        # blob, which used to come back as a plain success.
+        warnings: list[str] = []
+        unpacked_markers = {
+            "squashfs": "squashfs-root",
+            "jffs2": "jffs2-root",
+            "ubifs": "ubifs-root",
+            "cramfs": "cramfs-root",
+        }
+        found_types = " ".join(sig["type"].lower() for sig in signatures_found)
+        for fs, marker in unpacked_markers.items():
+            if fs in found_types and not any(d.startswith(marker) for d in unpacked_dirs):
+                warnings.append(
+                    f"binwalk found a {fs} file system but did not unpack it (no {marker} directory): its "
+                    "extractor is missing from this server or failed. The result holds only the carved image."
+                )
+
         return success(
             {
                 "output_directory": str(extraction_dir),
                 "extracted_files": extracted_files,
-                "total_files": len(extracted_files)
-                + (100 if truncated else 0),  # Estimate if truncated
+                "total_files": total_files,
                 "total_size": total_size,
                 "total_size_human": _format_size(total_size),
                 "extraction_depth": max_depth_found,
@@ -436,7 +462,8 @@ async def run_binwalk_extract(
                 "truncated": truncated,
             },
             bytes_read=bytes_read,
-            description=f"Extracted {len(extracted_files)} files ({_format_size(total_size)}) to {extraction_dir}",
+            warnings=warnings or None,
+            description=f"Extracted {total_files} files ({_format_size(total_size)}) to {extraction_dir}",
         )
     except asyncio.CancelledError:
         if is_temp_dir and os.path.exists(extraction_dir):

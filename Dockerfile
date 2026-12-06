@@ -54,6 +54,14 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* \
     && rm -rf /opt/venv/bin/uv /opt/venv/bin/uvx /opt/venv/lib/python3.12/site-packages/uv /opt/venv/lib/python3.12/site-packages/uv-*
 
+# Extractors binwalk calls to unpack what it carves. The base image installs binwalk with
+# --no-install-recommends, which leaves these out: binwalk then finds a SquashFS image, carves it to
+# 0.squashfs and stops, and run_binwalk_extract returned that one blob as a success.
+# hadolint ignore=DL3008
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends squashfs-tools cpio lzop p7zip-full \
+    && rm -rf /var/lib/apt/lists/*
+
 # Application source (invalidates on every code change)
 COPY scripts/            ./scripts/
 COPY reversecore_mcp/    ./reversecore_mcp/
