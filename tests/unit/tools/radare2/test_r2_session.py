@@ -646,3 +646,24 @@ class TestPaginateText:
         page, has_more, cursor = _paginate_text(text, "-5", 20)
         assert "line1" in page
         assert has_more is False
+
+
+class TestRawCommandFiltersAndInfo:
+    """Radare2_run_command: read-only info commands with a ~ filter are allowed; metacharacters still are not."""
+
+    @pytest.mark.parametrize(
+        "cmd",
+        ["i", "iI", "iI~arch", "izz~busybox", "iz~http://", "is~CheckImageSign", "ilj", "ir~ptr",
+         "afl~main", "iSj", "ii ~ssl"],
+    )
+    def test_allowed(self, cmd):
+        assert _validate_r2_command(cmd)
+
+    @pytest.mark.parametrize(
+        "cmd",
+        ["iI~arch;!id", "iI~arch|id", "i~..", "i~[1]", "i~{}", "i~!x", "iI~`id`", "izz~$(id)", "aa",
+         "i~" + "a" * 200, "iI~arch,bits"],
+    )
+    def test_refused(self, cmd):
+        with pytest.raises(ValidationError):
+            _validate_r2_command(cmd)

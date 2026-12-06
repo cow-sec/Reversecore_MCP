@@ -182,10 +182,14 @@ def _validate_r2_command(command: str) -> str:
                 normalized = re.sub(r"^ps(?=\s|$)", "ps 512", normalized)
         break
     else:
-        # Bounded metadata queries used by normal analysis workflows.
-        if re.fullmatch(r"(?:afl|aflj|iI|ij|ie|iS|is|iz|ii)", normalized):
-            return normalized
-        if re.fullmatch(r"ii\s+~[A-Za-z0-9_.-]{1,128}", normalized):
+        # Bounded metadata queries used by normal analysis workflows, each optionally filtered with r2's
+        # internal grep (~word). The filter must start with a letter, digit or underscore and holds no r2
+        # metacharacters, so `~..` (the interactive pager), `~[`, `~{` and `~!` stay out.
+        grep = r"(?:\s*~[A-Za-z0-9_][A-Za-z0-9_.:/-]{0,127})?"
+        if re.fullmatch(
+            rf"(?:afl|aflj|i|ij|iI|iIj|ie|iej|iS|iSj|is|isj|iz|izj|izz|izzj|ii|iij|il|ilj|ir|irj){grep}",
+            normalized,
+        ):
             return normalized
         if re.fullmatch(rf"axt\s+(?:{_SAFE_R2_ADDRESS}|@\s*{_SAFE_R2_ADDRESS})", normalized):
             return normalized

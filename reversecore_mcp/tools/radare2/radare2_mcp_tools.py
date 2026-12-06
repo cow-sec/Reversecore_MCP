@@ -470,6 +470,12 @@ class Radare2ToolsPlugin(Plugin):
             if not session.is_open:
                 return {"status": "error", "message": "Failed to open file"}
 
+            # Function lists and cross-references exist only after analysis. Without it `afl` returned an
+            # empty success that read as "no functions"; analyse once per session, as the other tools do.
+            needs_analysis = command.split()[0] in ("afl", "aflj", "axt")
+            if needs_analysis:
+                await self._ensure_analyzed(session)
+
             try:
                 result = await self._run_session_cmd(
                     session,
@@ -479,7 +485,15 @@ class Radare2ToolsPlugin(Plugin):
                 )
             except ToolExecutionError as e:
                 return {"status": "error", "message": str(e)}
-            return {"status": "success", "output": result}
+            out: dict[str, Any] = {"status": "success", "output": result}
+            if not str(result or "").strip() or str(result).strip() == "[]":
+                out["warning"] = (
+                    f"radare2 printed nothing for '{command}'"
+                    + (" after analysis: the binary may have no recognised functions or references."
+                       if needs_analysis else ". A '~' filter that matched nothing, or a refused size or "
+                       "address, gives no output; check the arguments.")
+                )
+            return out
 
         @mcp.tool()
         async def Radare2_calculate(

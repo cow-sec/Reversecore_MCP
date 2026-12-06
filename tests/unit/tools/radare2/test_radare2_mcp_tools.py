@@ -1,6 +1,6 @@
 """Unit tests for Radare2 MCP tools module (security-hardened)."""
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -517,6 +517,33 @@ class TestMcpToolsMocked:
 
         assert result["status"] == "success"
         assert result["output"] == "analysis output"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("command, analyses", [("afl", True), ("aflj", True), ("axt @ main", True),
+                                                   ("iI", False), ("is~main", False)])
+    async def test_Radare2_run_command_analyses_before_function_lists(
+        self, registered_plugin, mock_session, command, analyses
+    ):
+        """afl/axt on a fresh session run analysis first instead of returning an empty success (audit F-23)."""
+        plugin = registered_plugin
+        mock_session.cmd.return_value = "sym.main 0x1000"
+        with patch.object(plugin, "_get_or_create_session", return_value=mock_session), patch.object(
+            plugin, "_ensure_analyzed", new_callable=AsyncMock
+        ) as ensure:
+            result = await plugin._tools["Radare2_run_command"]("/app/test.bin", command=command)
+        assert result["status"] == "success"
+        assert ensure.await_count == (1 if analyses else 0)
+        assert "warning" not in result
+
+    @pytest.mark.asyncio
+    async def test_Radare2_run_command_empty_output_warns(self, registered_plugin, mock_session):
+        plugin = registered_plugin
+        mock_session.cmd.return_value = "[]"
+        with patch.object(plugin, "_get_or_create_session", return_value=mock_session), patch.object(
+            plugin, "_ensure_analyzed", new_callable=AsyncMock
+        ):
+            result = await plugin._tools["Radare2_run_command"]("/app/test.bin", command="aflj")
+        assert result["status"] == "success" and "after analysis" in result["warning"]
 
     @pytest.mark.asyncio
     async def test_Radare2_run_command_rejects_unsafe_command(self, registered_plugin):
