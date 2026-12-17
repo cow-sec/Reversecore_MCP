@@ -435,6 +435,12 @@ from reversecore_mcp.core.compact_schema import setup_compact_schema_mode  # noq
 
 setup_compact_schema_mode(mcp, get_config().schema_profile)
 
+# cow-sec fork: switch off the report, case and memory tools that duplicate reportforge and Turnstone
+# (REVERSECORE_HIDE_TOOLS, e.g. "@report,@case,@memory"; unset = nothing hidden). See core/cowsec_hide.py.
+from reversecore_mcp.core.cowsec_hide import hide_tools  # noqa: E402
+
+hide_tools(mcp)
+
 
 # ============================================================================
 # Security & Authentication Middleware
