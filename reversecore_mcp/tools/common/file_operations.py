@@ -1,8 +1,9 @@
 """File operation tools for managing workspace and file handling."""
 
+import os
 import shutil
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastmcp import Context
 from pydantic import Field
@@ -237,9 +238,17 @@ def copy_to_workspace(
 @log_execution(tool_name="list_workspace")
 @track_metrics("list_workspace")
 @handle_tool_errors
-def list_workspace() -> ToolResult:
+def list_workspace(directory: str = "", limit: int = 200) -> ToolResult:
     """
-    List all files in the workspace directory.
+    List files in the workspace, or in one directory of it, at any depth.
+
+    Folders that cannot be read are skipped and named in the result. At most ``limit`` files are
+    returned, while ``file_count`` is always the full number: for a large workspace, give a
+    directory, or use scan_workspace with file_patterns.
+
+    Args:
+        directory: Directory inside the workspace to list. Default is the whole workspace.
+        limit: Maximum number of files to return (1 to 2000).
 
     Returns:
         ToolResult with list of files in workspace
@@ -254,25 +263,57 @@ def list_workspace() -> ToolResult:
             workspace_path=str(workspace),
         )
 
-    files = []
-    # Using rglob to list all files in subdirectories as well
-    for item in workspace.rglob("*"):
-        if item.is_file():
-            # Store relative path to make it easier to read
+    base = workspace.resolve()
+    top = (base / directory).resolve() if directory else base
+    if top != base and base not in top.parents:
+        raise ValidationError(f"Directory is outside the workspace: {directory!r}")
+    if not top.is_dir():
+        raise ValidationError(f"No such directory in the workspace: {directory!r}")
+    limit = max(1, min(int(limit), 2000))
+
+    files: list[dict[str, Any]] = []
+    unreadable: list[str] = []
+    count = 0
+
+    def skipped(err: OSError) -> None:
+        unreadable.append(str(err.filename))
+
+    # os.walk reports a folder it cannot open and goes on; Path.rglob raises and loses everything
+    for folder, dirs, names in os.walk(top, onerror=skipped):
+        dirs.sort()
+        for name in sorted(names):
+            item = Path(folder) / name
             try:
-                rel_path = str(item.relative_to(workspace))
-            except ValueError:
-                rel_path = str(item)
+                if not item.is_file():
+                    continue
+                if item.is_symlink() and base not in item.resolve().parents:
+                    continue
+                count += 1
+                if len(files) >= limit:
+                    continue
+                size = item.stat().st_size
+            except OSError:
+                unreadable.append(str(item))
+                continue
             files.append(
                 {
-                    "name": item.name,
-                    "size": item.stat().st_size,
+                    "name": name,
+                    "size": size,
                     "path": str(item),
-                    "relative_path": rel_path,
+                    "relative_path": str(item.relative_to(base)),
                 }
             )
 
-    return success({"files": files}, file_count=len(files), workspace_path=str(workspace))
+    data: dict[str, Any] = {"files": files}
+    if count > len(files):
+        data["message"] = (
+            f"{len(files)} of {count} files shown: give a directory, or use scan_workspace "
+            "with file_patterns"
+        )
+    if unreadable:
+        data["unreadable"] = unreadable[:20]
+        data["unreadable_count"] = len(unreadable)
+    return success(data, file_count=count, workspace_path=str(workspace))
 
 
 @log_execution(tool_name="create_directory")

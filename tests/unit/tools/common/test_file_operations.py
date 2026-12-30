@@ -201,6 +201,51 @@ class TestListWorkspace:
         assert result.status == "success"
 
 
+    def _list(self, workspace, **kwargs):
+        from reversecore_mcp.tools.common.file_operations import list_workspace
+
+        with patch("reversecore_mcp.tools.common.file_operations.get_config") as mock_get_config:
+            mock_get_config.return_value = MagicMock(workspace=workspace)
+            return list_workspace(**kwargs)
+
+    def test_unreadable_folder_is_skipped_not_fatal(self, tmp_path, monkeypatch):
+        """One folder with mode 000 in an unpacked image must not lose the whole listing."""
+        import os
+
+        (tmp_path / "a").mkdir()
+        (tmp_path / "locked").mkdir()
+        (tmp_path / "a" / "x.bin").write_bytes(b"1")
+        real = os.scandir
+
+        def scandir(path):
+            if str(path).endswith("locked"):
+                raise PermissionError(13, "Permission denied", str(path))
+            return real(path)
+
+        monkeypatch.setattr(os, "scandir", scandir)
+        result = self._list(tmp_path)
+        assert result.status == "success"
+        assert [f["relative_path"] for f in result.data["files"]] == [os.path.join("a", "x.bin")]
+        assert result.data["unreadable_count"] == 1
+        assert result.data["unreadable"][0].endswith("locked")
+
+    def test_limit_directory_and_escape(self, tmp_path):
+        workspace = tmp_path / "ws"
+        (workspace / "sub").mkdir(parents=True)
+        (tmp_path / "secret").write_bytes(b"1")
+        for i in range(5):
+            (workspace / f"{i}.bin").write_bytes(b"1")
+        (workspace / "sub" / "y").write_bytes(b"22")
+        result = self._list(workspace, limit=2)
+        assert len(result.data["files"]) == 2
+        assert result.metadata["file_count"] == 6
+        assert "2 of 6" in result.data["message"]
+        only = self._list(workspace, directory="sub").data["files"]
+        assert [(f["name"], f["size"]) for f in only] == [("y", 2)]
+        assert self._list(workspace, directory="..").status == "error"
+        assert self._list(workspace, directory="nope").status == "error"
+
+
 class TestScanWorkspace:
     """Tests for scan_workspace."""
 
